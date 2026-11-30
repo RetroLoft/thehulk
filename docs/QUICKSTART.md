@@ -3,6 +3,16 @@
 Thank you for getting a TheHulk! It comes with the firmware already installed. These steps
 get you up and running in a few minutes.
 
+> **Handle with care.** TheHulk is a bare circuit board, and it is sensitive:
+> - **Static electricity** can damage it. Touch something metal that is earthed, such as
+>   the metal case of a computer, before you pick it up, and hold it by the edges.
+> - **Short circuits** can damage it and the Atari. Do not lay it on anything metal, and
+>   keep loose screws, wires and tools away from it while it is powered.
+> - **Liquids** destroy it. Keep drinks away.
+>
+> **A case is recommended.** It protects the board when you handle it or bump into it. See
+> *Good to know* below.
+
 ## You need
 
 - An Atari ST, STE, Mega ST(E), TT or Falcon.
