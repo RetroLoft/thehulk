@@ -6643,7 +6643,7 @@
 		(descr "Capacitor SMD 0603 (1608 Metric), square (rectangular) end terminal, IPC-7351 nominal, (Body size source: IPC-SM-782 page 76, https://www.pcb-3d.com/wordpress/wp-content/uploads/ipc-sm-782a_amendment_1_and_2.pdf), generated with kicad-footprint-generator")
 		(tags "capacitor")
 		(property "Reference" "C28"
-			(at 4.15 0.25 90)
+			(at -2.65 -0.075 90)
 			(layer "F.SilkS")
 			(uuid "1fc2cd64-8bb9-4712-bbbd-8ddb344b6bb8")
 			(effects
