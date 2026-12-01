@@ -138,7 +138,11 @@ TheHulk has room for a second LED, **D6**: a 5 mm through-hole LED that you sold
 - **Support:** the hole in the board (4 mm) takes a standard **M3 standoff or screw-on foot**.
   It supports the part of TheHulk that sticks out of the Atari, so the cartridge port does
   not carry its weight.
-- **Case:** a case you can print on a 3D printer is on the GitHub page (see below).
+- **Case:** a case you can print on a 3D printer is on GitHub, in the folder
+  `hardware/prod-v3/case`: print `thehulk_case_base.stl` and `thehulk_case_lid.stl` (the lid
+  upside down). One **M3 x 16 self-tapping screw** from the underside, through the 4 mm hole,
+  holds the base, the board and the lid together. The floor of the case rests on the desk,
+  so you need no standoff with it.
 - **Do not switch the Atari off while it writes** to a TheHulk drive, as with a hard disk.
 - **AP mode** (TheHulk's own network, for a meeting away from home or to fix the Wi-Fi):
   hold button MODE for 10 seconds, or use the web page.
@@ -148,4 +152,5 @@ TheHulk has room for a second LED, **D6**: a 5 mm through-hole LED that you sold
 ## More information
 
 - Project page: **https://retroloft.net/projects/atari-st/thehulk**
-- Documentation, firmware and the 3D-printable case: **https://github.com/RetroLoft/thehulk**
+- Documentation and firmware: **https://github.com/RetroLoft/thehulk**
+- The 3D-printable case: **https://github.com/RetroLoft/thehulk/tree/main/hardware/prod-v3/case**
