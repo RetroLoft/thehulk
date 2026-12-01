@@ -3,6 +3,16 @@
 Network and SD card storage cartridge for the Atari ST, STE, Mega ST(E), TT and Falcon,
 built around an ESP32-S3 and a Lattice iCE40UP5K FPGA. Successor of SideTNFS.
 
+> [!IMPORTANT]
+> **Want a TheHulk? [Pre-order it on retroloft.net](https://retroloft.net/thehulk/preorder)**
+>
+> TheHulk is made in small batches. Sign up with the [pre-order form](https://retroloft.net/thehulk/preorder).
+> When enough people have signed up, a batch of assembled boards is ordered, and everyone
+> on the list gets an email with ordering instructions. Signing up costs nothing and is not
+> a commitment to buy.
+>
+> Official website, news and photos: the [project page](https://retroloft.net/projects/atari-st/thehulk).
+
 ## Repository layout
 
 | Path | Contents |
