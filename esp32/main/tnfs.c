@@ -29,12 +29,19 @@ static const char *TAG = "tnfs";
 #define CMD_FREE      0x31
 #define CMD_OPEN      0x29
 
+// TNFS status codes (TNFS protocol, checked against tnfsd)
 #define ST_OK             0x00
 #define ST_EPERM          0x01
 #define ST_ENOENT         0x02
-#define ST_EEXIST         0x11
-#define ST_ENOTEMPTY      0x27
-#define ST_EACCES         0x06
+#define ST_EBADF          0x06
+#define ST_EACCES         0x09
+#define ST_EEXIST         0x0B
+#define ST_ENOTDIR        0x0C
+#define ST_EISDIR         0x0D
+#define ST_ENFILE         0x0F
+#define ST_EMFILE         0x10
+#define ST_EROFS          0x14
+#define ST_ENOTEMPTY      0x17
 #define ST_EOF            0x21
 #define ST_BAD_SESSION    0xFF
 
@@ -72,12 +79,18 @@ void tnfs_set_slot(int slot, const char *host, uint16_t port, const char *mount)
 static int to_gemdos(uint8_t status)
 {
     switch (status) {
-    case ST_ENOENT: return GEMDOS_EFILNF;
+    case ST_ENOENT:    return GEMDOS_EFILNF;
+    case ST_ENOTDIR:   return GEMDOS_EPTHNF;
+    case ST_EBADF:     return GEMDOS_EIHNDL;
+    case ST_ENFILE:
+    case ST_EMFILE:    return GEMDOS_ENHNDL;
     case ST_EPERM:
     case ST_EACCES:
     case ST_EEXIST:
+    case ST_EISDIR:
+    case ST_EROFS:
     case ST_ENOTEMPTY: return GEMDOS_EACCDN;
-    default:        return GEMDOS_ERROR;
+    default:           return GEMDOS_ERROR;
     }
 }
 
@@ -327,6 +340,54 @@ int tnfs_dir_next(int slot, uint8_t handle, tnfs_entry_t *e)
 void tnfs_dir_close(int slot, uint8_t handle)
 {
     call(slot, CMD_CLOSEDIR, &handle, 1);
+}
+
+int tnfs_dir_list(int slot, const char *path, bool (*each)(const tnfs_entry_t *e, void *ctx), void *ctx)
+{
+    uint8_t h;
+    int r = tnfs_dir_open(slot, path, &h);
+    if (r < 0)
+        return r;
+    bool more = true;
+    while (more) {
+        uint8_t req[2] = { h, 0 };      // 0: as many as fit
+        int n = call(slot, CMD_READDIRX, req, sizeof(req));
+        if (n < 0) {
+            r = GEMDOS_ERROR;
+            break;
+        }
+        if (s_rx[4] == ST_EOF)
+            break;
+        if (s_rx[4] != ST_OK || n < 9) {
+            r = to_gemdos(s_rx[4]);
+            break;
+        }
+        int count = s_rx[5];
+        more = count && !(s_rx[6] & 1);         // status bit 0: the last entries
+        const uint8_t *p = s_rx + 9, *end = s_rx + n;
+        for (int i = 0; i < count && p + 14 <= end; i++) {
+            const uint8_t *name = p + 13;
+            const uint8_t *z = memchr(name, 0, end - name);
+            if (!z)
+                break;
+            tnfs_entry_t e;
+            e.is_dir = p[0] & 1;
+            e.size = le32(p + 1);
+            e.mtime = le32(p + 5);
+            size_t len = z - name;
+            if (len >= sizeof(e.name))
+                len = sizeof(e.name) - 1;
+            memcpy(e.name, name, len);
+            e.name[len] = 0;
+            p = z + 1;
+            if (!each(&e, ctx)) {
+                more = false;
+                break;
+            }
+        }
+    }
+    tnfs_dir_close(slot, h);
+    return r;
 }
 
 int tnfs_file_open(int slot, const char *path, uint16_t flags, uint8_t *handle)

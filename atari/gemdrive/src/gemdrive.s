@@ -2096,9 +2096,20 @@ _notlong:
     bra .populate_fsdta_struct
 
 .Fsnext_bypass:
-    ; Force the exec_old_handler
-    move.l (sp)+, d0                      ; Restore the DTA value into a scratch register
-    bra .exec_old_handler
+    ; TheHulk: a DTA the ESP32 does not know. When it starts with 'THK',0 (FS_DTA_MAGIC in
+    ; gemdrv_fs.h) the search was ours and the ESP32 had to forget it: TOS never filled this
+    ; DTA and would crash on it, so the answer is "no more files". Otherwise it is TOS's.
+    move.l (sp)+, a5                      ; The DTA, maybe at an odd address: byte by byte
+    cmp.b #'T', (a5)
+    bne .exec_old_handler
+    cmp.b #'H', 1(a5)
+    bne .exec_old_handler
+    cmp.b #'K', 2(a5)
+    bne .exec_old_handler
+    tst.b 3(a5)
+    bne .exec_old_handler
+    move.l #-49, d0                       ; ENMFIL
+    return_rte
 
 .Pexec:
     move.l a0, d4                         ; Otherwise continue with the code

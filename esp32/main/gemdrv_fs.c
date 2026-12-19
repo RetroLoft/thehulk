@@ -14,6 +14,7 @@
 #include "cart.h"
 #include "ff.h"
 #include "flashfs.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "gemdrv_fs.h"
 #include "gemdrv_layout.h"
@@ -24,7 +25,8 @@
 
 #define MAX_PATH    256
 #define MAX_FILES   16
-#define MAX_SEARCH  16
+#define MAX_SEARCH  32
+#define TNFS_LIST_MAX 4096              // entries of one TNFS search, at most
 
 #define GEMDOS_ERANGE  -64
 #define MAX_FREE_KB    0x1FFFFF         // Dfree: the free bytes have to fit in a positive long
@@ -97,6 +99,16 @@ typedef struct {
 } file_t;
 static file_t *s_files;             // handle = FIRST_FILE_DESCRIPTOR + index
 
+// A TNFS search reads the whole folder at Fsfirst and closes it again: a server has only a
+// few directory handles (tnfsd: 8 per client), and a program may keep many searches going
+// or leave one unfinished. One answer holds many entries, so this is fast as well.
+struct tnfs_found {
+    char name[13];
+    uint8_t attr;
+    uint32_t size;
+    uint16_t date, time;
+};
+
 typedef struct {
     uint32_t dta;                   // 0: free
     bool open;                      // directory still open (not at its end)
@@ -107,13 +119,14 @@ typedef struct {
     bool dir_open;                  // FF_DIR open
     bool on_card;
     int tnfs_slot;                  // on a TNFS drive: no FF_DIR (-1: not)
-    uint8_t tnfs_handle;
+    struct tnfs_found *list;        // TNFS: the matching entries, read at Fsfirst
+    int list_n, list_i;
+    uint8_t dots;                   // "." and ".." still to come (a folder, not the root)
     FF_DIR dir;
     char name[8], ext[3];           // pattern, '?' for any character
     uint8_t attribs;
     uint32_t age;
 } search_t;
-static search_t s_search[MAX_SEARCH];
 static uint32_t s_age;
 
 void fs_set_sd_slot(int slot, const char *sd_path)
@@ -181,15 +194,18 @@ void fs_set_flash_slot(int slot)
 
 static void search_close(search_t *s)
 {
+    free(s->list);
+    s->list = NULL;
+    s->list_n = s->list_i = 0;
     if (!s->open)
         return;
-    if (s->tnfs_slot >= 0)
-        tnfs_dir_close(s->tnfs_slot, s->tnfs_handle);
-    else if (s->dir_open)
+    if (s->tnfs_slot < 0 && s->dir_open)
         f_closedir(&s->dir);
     s->dir_open = false;
     s->open = false;
 }
+
+static search_t s_search[MAX_SEARCH];
 
 static FRESULT sd_close(file_t *f)
 {
@@ -348,6 +364,24 @@ static bool to_fat(int slot, const char *apath, char *out, size_t size)
 
 // The server tells capitals from small letters, the Atari only has capitals: finds the
 // spelling on the server of a path from to_fat, the part that is not there stays as it is.
+struct spelling {
+    const char *comp;
+    char *real;
+    size_t size;
+    bool found;
+};
+
+static bool find_spelling(const tnfs_entry_t *e, void *ctx)
+{
+    struct spelling *sp = ctx;
+    if (strcasecmp(e->name, sp->comp))
+        return true;
+    if (!sp->found || !strcmp(e->name, sp->comp))   // the same spelling goes first
+        strlcpy(sp->real, e->name, sp->size);
+    sp->found = true;
+    return strcmp(e->name, sp->comp) != 0;
+}
+
 static void tnfs_real_path(int slot, const char *up, char *out, size_t size)
 {
     uint32_t file_size, mtime;
@@ -363,21 +397,8 @@ static void tnfs_real_path(int slot, const char *up, char *out, size_t size)
         size_t n = end ? (size_t)(end - p) : strlen(p);
         snprintf(comp, sizeof(comp), "%.*s", (int)n, p);
         strlcpy(real, comp, sizeof(real));
-        uint8_t h;
-        if (tnfs_dir_open(slot, len ? out : "/", &h) == 0) {
-            tnfs_entry_t e;
-            bool found = false;
-            while (tnfs_dir_next(slot, h, &e) > 0) {
-                if (strcasecmp(e.name, comp))
-                    continue;
-                if (!found || !strcmp(e.name, comp))    // the same spelling goes first
-                    strlcpy(real, e.name, sizeof(real));
-                found = true;
-                if (!strcmp(e.name, comp))
-                    break;
-            }
-            tnfs_dir_close(slot, h);
-        }
+        struct spelling sp = { .comp = comp, .real = real, .size = sizeof(real) };
+        tnfs_dir_list(slot, len ? out : "/", find_spelling, &sp);
         len += snprintf(out + len, size - len, "/%s", real);
         p += n;
     }
@@ -499,14 +520,17 @@ static search_t *new_search(uint32_t dta)
 {
     search_t *s = find_search(dta);
     if (!s) {
+        // A free one, else the oldest that has ended, else the oldest. A forgotten DTA
+        // still says it is ours (fs_mark_dta): GEMDRIVE then answers "no more files".
         s = &s_search[0];
         for (int i = 0; i < MAX_SEARCH; i++) {
-            if (!s_search[i].dta) {
-                s = &s_search[i];
+            search_t *t = &s_search[i];
+            if (!t->dta) {
+                s = t;
                 break;
             }
-            if (s_search[i].age < s->age)
-                s = &s_search[i];       // all in use: reuse the oldest
+            if ((s->open && !t->open) || (s->open == t->open && t->age < s->age))
+                s = t;
         }
     }
     search_close(s);
@@ -583,6 +607,19 @@ static const flash_file_t *builtin(int slot, const char *apath)
 static int16_t next_match(search_t *s, uint8_t *dta_out)
 {
     FILINFO fno;
+    s->age = ++s_age;
+    while (s->open && s->dots) {
+        const char *name = s->dots-- == 2 ? "." : "..";
+        if (match(s, name) && attribs_ok(s->attribs, AM_DIR)) {
+            memset(&fno, 0, sizeof(fno));
+            fno.fattrib = AM_DIR;
+            fno.ftime = FLASH_TIME;
+            fno.fdate = FLASH_DATE;
+            strcpy(fno.fname, name);
+            fill_dta(dta_out, &fno);
+            return GEMDOS_EOK;
+        }
+    }
     if (s->open && s->err_file) {
         const flash_file_t *f = s->err_file;
         s->err_file = NULL;
@@ -599,28 +636,19 @@ static int16_t next_match(search_t *s, uint8_t *dta_out)
         }
     }
     while (s->open && s->tnfs_slot >= 0) {
-        tnfs_entry_t e;
-        if (tnfs_dir_next(s->tnfs_slot, s->tnfs_handle, &e) <= 0) {
+        if (s->list_i >= s->list_n) {
             search_close(s);
             break;
         }
-        uint8_t attr = e.is_dir ? AM_DIR : 0;
-        char name[sizeof(e.name)];
-        if (!utf8_to_atari(e.name, name, sizeof(name)))
-            continue;                   // a character the Atari does not have: hidden
-        strcpy(e.name, name);
-        for (char *c = e.name; *c; c++)
-            if ((unsigned char)*c < 0x80)
-                *c = toupper((unsigned char)*c);
-        if (fits_gemdos(e.name) && match(s, e.name) && attribs_ok(s->attribs, attr)) {
-            memset(&fno, 0, sizeof(fno));
-            fno.fsize = e.size;
-            fno.fattrib = attr;
-            unix_to_dos(e.mtime, &fno.fdate, &fno.ftime);
-            strncpy(fno.fname, e.name, sizeof(fno.fname) - 1);
-            fill_dta(dta_out, &fno);
-            return GEMDOS_EOK;
-        }
+        const struct tnfs_found *t = &s->list[s->list_i++];
+        memset(&fno, 0, sizeof(fno));
+        fno.fsize = t->size;
+        fno.fattrib = t->attr;
+        fno.fdate = t->date;
+        fno.ftime = t->time;
+        strcpy(fno.fname, t->name);
+        fill_dta(dta_out, &fno);
+        return GEMDOS_EOK;
     }
     while (s->open && s->flash) {
         if (s->flash_next >= (int)(sizeof(s_flash) / sizeof(s_flash[0]))) {
@@ -663,6 +691,45 @@ static int16_t next_match(search_t *s, uint8_t *dta_out)
     return GEMDOS_ENMFIL;
 }
 
+// Fsfirst on TNFS: keeps the entries that match, see struct tnfs_found
+static bool tnfs_collect(const tnfs_entry_t *e, void *ctx)
+{
+    search_t *s = ctx;
+    char name[sizeof(e->name)];
+    if (!utf8_to_atari(e->name, name, sizeof(name)))
+        return true;                    // a character the Atari does not have: hidden
+    for (char *c = name; *c; c++)
+        if ((unsigned char)*c < 0x80)
+            *c = toupper((unsigned char)*c);
+    uint8_t attr = e->is_dir ? AM_DIR : 0;
+    if (!fits_gemdos(name) || !match(s, name) || !attribs_ok(s->attribs, attr))
+        return true;
+    if (s->list_n % 32 == 0) {
+        size_t bytes = (s->list_n + 32) * sizeof(struct tnfs_found);
+        struct tnfs_found *l = heap_caps_realloc(s->list, bytes, MALLOC_CAP_SPIRAM);
+        if (!l)
+            l = realloc(s->list, bytes);
+        if (!l)
+            return false;
+        s->list = l;
+    }
+    struct tnfs_found *t = &s->list[s->list_n++];
+    strlcpy(t->name, name, sizeof(t->name));
+    t->attr = attr;
+    t->size = e->size;
+    unix_to_dos(e->mtime, &t->date, &t->time);
+    return s->list_n < TNFS_LIST_MAX;
+}
+
+// A folder below the root of the drive: it has "." and ".."
+static bool is_subfolder(int slot, const char *adir)
+{
+    char fat[MAX_PATH];
+    if (!to_fat(slot, adir[0] ? adir : ".", fat, sizeof(fat)))
+        return false;
+    return strcmp(fat, s_root[slot][0] ? s_root[slot] : "/");
+}
+
 int16_t fs_fsfirst(int slot, uint32_t dta, const char *path, uint16_t attribs, uint8_t *dta_out)
 {
     status_led_activity();
@@ -671,7 +738,6 @@ int16_t fs_fsfirst(int slot, uint32_t dta, const char *path, uint16_t attribs, u
     memset(dta_out, 0, FS_DTA_SIZE);
     split_pattern(path, adir, sizeof(adir), &pattern);
     if (slot_is_tnfs(slot)) {
-        uint8_t h;
         if (!to_tnfs(slot, adir[0] ? adir : ".", fat, sizeof(fat)))
             return GEMDOS_EPTHNF;
         const flash_file_t *err = tnfs_err_file(slot);
@@ -686,15 +752,17 @@ int16_t fs_fsfirst(int slot, uint32_t dta, const char *path, uint16_t attribs, u
             int16_t found = next_match(s, dta_out);
             return found == GEMDOS_ENMFIL ? GEMDOS_EFILNF : found;
         }
-        int r = tnfs_dir_open(slot, fat, &h);
-        if (r < 0)
-            return r;
         search_t *s = new_search(dta);
         s->attribs = attribs;
         s->tnfs_slot = slot;
-        s->tnfs_handle = h;
-        s->open = true;
         make_pattern(pattern, s->name, s->ext);
+        int r = tnfs_dir_list(slot, fat, tnfs_collect, s);
+        if (r < 0) {
+            search_close(s);
+            return r == GEMDOS_EFILNF ? GEMDOS_EPTHNF : r;
+        }
+        s->dots = is_subfolder(slot, adir) ? 2 : 0;
+        s->open = true;
         int16_t found = next_match(s, dta_out);
         return found == GEMDOS_ENMFIL ? GEMDOS_EFILNF : found;
     }
@@ -707,6 +775,7 @@ int16_t fs_fsfirst(int slot, uint32_t dta, const char *path, uint16_t attribs, u
 
     search_t *s = new_search(dta);
     s->attribs = attribs;
+    s->dots = strcmp(fat, s_root[slot]) ? 2 : 0;
     s->flash = s->flash_root = flash_root;
     s->on_card = slot != s_flash_slot;
     make_pattern(pattern, s->name, s->ext);
@@ -844,6 +913,15 @@ static int32_t sd_open_file(const char *fat, BYTE fa_mode)
     return GEMDOS_ENHNDL;
 }
 
+// The last part of a path, the name a call creates: not empty, no wildcards. A TNFS server
+// would make a folder called "*".
+static bool name_ok(const char *path)
+{
+    const char *slash = strrchr(path, '\\'), *colon = strchr(path, ':');
+    const char *name = slash ? slash + 1 : colon ? colon + 1 : path;
+    return *name && !strpbrk(name, "*?");
+}
+
 int32_t fs_fopen(int slot, const char *path, uint16_t mode)
 {
     status_led_activity();
@@ -890,7 +968,7 @@ int32_t fs_fcreate(int slot, const char *path, uint16_t attr)
 {
     status_led_activity();
     char fat[MAX_PATH];
-    if ((!slot_is_tnfs(slot) && !slot_is_fat(slot)) || builtin(slot, path))
+    if ((!slot_is_tnfs(slot) && !slot_is_fat(slot)) || builtin(slot, path) || !name_ok(path))
         return GEMDOS_EACCDN;
     if (slot_is_tnfs(slot))
         return to_tnfs(slot, path, fat, sizeof(fat))
@@ -985,8 +1063,16 @@ int16_t fs_dcreate(int slot, const char *path)
     char fat[MAX_PATH];
     if ((!slot_is_tnfs(slot) && !slot_is_fat(slot)) || builtin(slot, path))
         return GEMDOS_EACCDN;
-    if (slot_is_tnfs(slot))
-        return to_tnfs(slot, path, fat, sizeof(fat)) ? tnfs_mkdir(slot, fat) : GEMDOS_EPTHNF;
+    if (*path && path[strlen(path) - 1] == '\\' && strlen(path) > 1)
+        return GEMDOS_EPTHNF;           // "NEW\": TOS creates nothing
+    if (!name_ok(path))
+        return strcmp(path, "\\") ? GEMDOS_EACCDN : GEMDOS_EPTHNF;
+    if (slot_is_tnfs(slot)) {
+        if (!to_tnfs(slot, path, fat, sizeof(fat)))
+            return GEMDOS_EPTHNF;
+        int r = tnfs_mkdir(slot, fat);
+        return r == GEMDOS_EFILNF ? GEMDOS_EPTHNF : r;  // the folder above is not there
+    }
     if (!to_fat(slot, path, fat, sizeof(fat)))
         return GEMDOS_EPTHNF;
     return fat_ready(fat) ? fresult_to_gemdos(f_mkdir(fat)) : GEMDOS_EPTHNF;

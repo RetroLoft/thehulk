@@ -660,6 +660,7 @@ void gemdrv_command(const hulk_packet_t *pkt)
         uint32_t dta = ((uint32_t)payloadPtr[1] << 16) | payloadPtr[0];
         payload_string(pkt, path, sizeof(path));
         int16_t r = fs_fsfirst(payloadPtr[3], dta, path, payloadPtr[2], dta_out);
+        fs_mark_dta(dta_out);
         write_bytes(GEMDRVEMUL_DTA_TRANSFER, dta_out, FS_DTA_SIZE);
         WRITE_WORD(m, GEMDRVEMUL_DTA_F_FOUND, (uint16_t)r);
         ESP_LOGI(TAG, "Fsfirst \"%s\" (slot %u, attr %02x, DTA %06lx): %d", path, payloadPtr[3],
@@ -670,6 +671,7 @@ void gemdrv_command(const hulk_packet_t *pkt)
         uint8_t dta_out[FS_DTA_SIZE];
         uint32_t dta = ((uint32_t)payloadPtr[1] << 16) | payloadPtr[0];
         int16_t r = fs_fsnext(dta, dta_out);
+        fs_mark_dta(dta_out);
         write_bytes(GEMDRVEMUL_DTA_TRANSFER, dta_out, FS_DTA_SIZE);
         WRITE_WORD(m, GEMDRVEMUL_DTA_F_FOUND, (uint16_t)r);
         break;

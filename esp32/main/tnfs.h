@@ -36,6 +36,10 @@ int tnfs_dir_open(int slot, const char *path, uint8_t *handle);
 // 1: *e filled, 0: end of the directory, negative: error
 int tnfs_dir_next(int slot, uint8_t handle, tnfs_entry_t *e);
 void tnfs_dir_close(int slot, uint8_t handle);
+// The whole directory, as many entries per request as fit in an answer; the handle is
+// closed again before it returns (a server has only a few). each() is called per entry and
+// stops the listing by returning false; it must not call the server. 0 or a GEMDOS error.
+int tnfs_dir_list(int slot, const char *path, bool (*each)(const tnfs_entry_t *e, void *ctx), void *ctx);
 
 #define TNFS_O_RDONLY  0x0001
 #define TNFS_O_WRONLY  0x0002

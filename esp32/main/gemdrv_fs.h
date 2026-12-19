@@ -31,6 +31,18 @@ void fs_sd_removed(void);
 int fs_sd_folder(const char *sd_path, bool create);
 
 // The DTA is filled in the Atari's byte order (dta[0] is the byte at the DTA address)
+// The first bytes of a DTA (reserved for GEMDOS) say that the search is ours: when the ESP32
+// has forgotten it, GEMDRIVE answers Fsnext with "no more files" instead of handing a DTA
+// to TOS that TOS never filled (TOS then crashes). 'T', 'H', 'K', 0
+#define FS_DTA_MAGIC 0x54484B00
+static inline void fs_mark_dta(uint8_t *dta)
+{
+    dta[0] = (uint8_t)(FS_DTA_MAGIC >> 24);
+    dta[1] = (uint8_t)(FS_DTA_MAGIC >> 16);
+    dta[2] = (uint8_t)(FS_DTA_MAGIC >> 8);
+    dta[3] = (uint8_t)FS_DTA_MAGIC;
+}
+
 int16_t fs_fsfirst(int slot, uint32_t dta, const char *path, uint16_t attribs, uint8_t *dta_out);
 int16_t fs_fsnext(uint32_t dta, uint8_t *dta_out);
 bool fs_dta_exists(uint32_t dta);
