@@ -676,6 +676,13 @@ void gemdrv_command(const hulk_packet_t *pkt)
         WRITE_WORD(m, GEMDRVEMUL_DTA_F_FOUND, (uint16_t)r);
         break;
     }
+    case GEMDRVEMUL_PTERM_CALL: {
+        uint32_t bp = ((uint32_t)payloadPtr[1] << 16) | payloadPtr[0];
+        int n = fs_pterm(bp);
+        if (n)
+            ESP_LOGI(TAG, "process %06lx ended: %d file(s) left open, closed", (unsigned long)bp, n);
+        break;
+    }
     case GEMDRVEMUL_DTA_EXIST_CALL: {
         uint32_t dta = ((uint32_t)payloadPtr[1] << 16) | payloadPtr[0];
         WRITE_AND_SWAP_LONGWORD(m, GEMDRVEMUL_DTA_EXIST, fs_dta_exists(dta) ? dta : 0);
@@ -690,6 +697,7 @@ void gemdrv_command(const hulk_packet_t *pkt)
     case GEMDRVEMUL_FOPEN_CALL: {
         char path[256];
         payload_string(pkt, path, sizeof(path));
+        fs_set_owner(((uint32_t)payloadPtr[5] << 16) | payloadPtr[4]);
         int32_t r = fs_fopen(payloadPtr[2], path, payloadPtr[0]);
         WRITE_AND_SWAP_LONGWORD(m, GEMDRVEMUL_FOPEN_HANDLE, (uint32_t)r);
         ESP_LOGI(TAG, "Fopen \"%s\": %ld", path, (long)r);
@@ -792,6 +800,7 @@ void gemdrv_command(const hulk_packet_t *pkt)
     case GEMDRVEMUL_FCREATE_CALL: {
         char path[256];
         payload_string(pkt, path, sizeof(path));
+        fs_set_owner(((uint32_t)payloadPtr[5] << 16) | payloadPtr[4]);
         int32_t r = fs_fcreate(payloadPtr[2], path, payloadPtr[0]);
         WRITE_WORD(m, GEMDRVEMUL_FCREATE_HANDLE, (uint16_t)r);
         ESP_LOGI(TAG, "Fcreate \"%s\": %ld", path, (long)r);

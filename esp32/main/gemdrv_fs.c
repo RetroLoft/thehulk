@@ -85,6 +85,7 @@ static const flash_file_t *tnfs_err_file(int slot)
 
 typedef struct {
     bool used;
+    uint32_t owner;                 // basepage of the process that opened it, see fs_pterm
     FIL fil;
     const flash_file_t *flash;      // a built-in file: no FIL
     int tnfs_slot;                  // on a TNFS drive: no FIL (-1: not)
@@ -97,7 +98,8 @@ typedef struct {
     bool date_set;                  // on the card: to apply after closing the file
     char path[MAX_PATH];            // on the card
 } file_t;
-static file_t *s_files;             // handle = FIRST_FILE_DESCRIPTOR + index
+static file_t *s_files;
+static uint32_t s_owner;            // the process that opens the next file             // handle = FIRST_FILE_DESCRIPTOR + index
 
 // A TNFS search reads the whole folder at Fsfirst and closes it again: a server has only a
 // few directory handles (tnfsd: 8 per client), and a program may keep many searches going
@@ -847,6 +849,7 @@ static int32_t tnfs_open_file(int slot, const char *fat, uint16_t flags, bool wr
             return r;
         file_t *f = &s_files[i];
         f->used = true;
+        f->owner = s_owner;
         f->flash = NULL;
         f->tnfs_slot = slot;
         f->tnfs_handle = h;
@@ -896,6 +899,7 @@ static int32_t sd_open_file(const char *fat, BYTE fa_mode)
         if (fr != FR_OK)
             return fresult_to_gemdos(fr);
         f->used = true;
+        f->owner = s_owner;
         f->flash = NULL;
         f->tnfs_slot = -1;
         f->writable = fa_mode != FA_READ;
@@ -942,6 +946,7 @@ int32_t fs_fopen(int slot, const char *path, uint16_t mode)
             if (s_files[i].used)
                 continue;
             s_files[i].used = true;
+            s_files[i].owner = s_owner;
             s_files[i].tnfs_slot = -1;
             s_files[i].flash = ff;
             s_files[i].writable = false;
@@ -1191,6 +1196,23 @@ int16_t fs_fclose(uint16_t handle)
         fr = sd_close(f);
     f->used = false;
     return fresult_to_gemdos(fr);
+}
+
+void fs_set_owner(uint32_t basepage)
+{
+    s_owner = basepage;
+}
+
+int fs_pterm(uint32_t basepage)
+{
+    int n = 0;
+    for (int i = 0; basepage && s_files && i < MAX_FILES; i++) {
+        if (s_files[i].used && s_files[i].owner == basepage) {
+            fs_fclose(FIRST_FILE_DESCRIPTOR + i);
+            n++;
+        }
+    }
+    return n;
 }
 
 int32_t fs_fseek(uint16_t handle, int32_t offset, uint16_t mode)

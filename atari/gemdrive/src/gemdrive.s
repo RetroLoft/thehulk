@@ -163,6 +163,7 @@ CMD_SAVE_EXEC_HEADER    equ ($84 + APP_GEMDRVEMUL)           ; Command code to s
 CMD_SET_SHARED_VAR      equ ($87 + APP_GEMDRVEMUL)           ; Set a shared variable
 CMD_WRITE_BUFF_CALL     equ ($88 + APP_GEMDRVEMUL)           ; Command code to send to the RP2040 the write the buffer
 CMD_WRITE_BUFF_CHECK    equ ($89 + APP_GEMDRVEMUL)           ; Write to sdCard the write buffer check call
+CMD_PTERM_CALL          equ ($4C + APP_GEMDRVEMUL)           ; TheHulk: a process ends, d3 = its basepage: its files are closed
 CMD_DTA_EXIST_CALL      equ ($8A + APP_GEMDRVEMUL)           ; Check if the DTA exists in the rp2040 memory
 CMD_DTA_RELEASE_CALL    equ ($8B + APP_GEMDRVEMUL)           ; Release the DTA from the rp2040 memory
 
@@ -1469,6 +1470,10 @@ _notlong:
     beq .Fdelete
     cmp.w #Fseek, d3                     ; Check if it's a Fseek() call
     beq .Fseek
+    cmp.w #$4c, d3                       ; TheHulk: Pterm(), also after bombs
+    beq .Pterm
+    tst.w d3                             ; TheHulk: Pterm0()
+    beq .Pterm
 
 .show_vector_calls:
     ; Trace the not implemented GEMDOS call
@@ -1635,9 +1640,18 @@ _notlong:
     ; d5 = unused), so it can never overlap the mode, the pathname buffer,
     ; or any response field (status/handle).
     move.w d0, d4                        ; d4.w = slot index, sent as the CMD_FOPEN_CALL payload's 2nd register
+    bsr current_basepage                 ; TheHulk: d5 = the process that owns the file
     send_write_sync CMD_FOPEN_CALL, 256
 
     return_interrupt_l GEMDRVEMUL_FOPEN_HANDLE    ; Return the error code from the Sidecart
+
+; TheHulk: a process ends. TOS closes its own files; the ESP32 closes the ones on our drives,
+; or a program that ends without Fclose (or with bombs) keeps them until a reset.
+.Pterm:
+    bsr current_basepage
+    move.l d5, d3
+    send_sync CMD_PTERM_CALL, 4
+    bra .exec_old_handler
 
 .Fclose:
     stack_report
@@ -1663,6 +1677,7 @@ _notlong:
     ; .Fopen above -- d4's low word, otherwise unused in this call's
     ; d3/d4/d5 header (d3 = mode, d5 = unused).
     move.w d0, d4                        ; d4.w = slot index, sent as the CMD_FCREATE_CALL payload's 2nd register
+    bsr current_basepage                 ; TheHulk: d5 = the process that owns the file
     send_write_sync CMD_FCREATE_CALL, 256
 
     return_interrupt_w GEMDRVEMUL_FCREATE_HANDLE    ; Return the error code from the Sidecart
@@ -2560,7 +2575,8 @@ _fread_copy_code:
     move.l d0, d7                        ; Number of bytes to copy to the buffer
     lsr.l #2, d7                         ; Divide the number of words by 4
     tst.l d7                             ; Check if we have to copy the last bytes
-    beq.s .fread_loop_copy_tail_bytes    ; if zero, only copy the last bytes
+    beq.s .fread_copy_tail               ; if zero, only copy the last bytes. TheHulk: via the
+                                         ; count below; straight into the loop copied 1 of 2 or 3
     subq.l #1, d7                        ; We need to copy one byte less because dbf counts 0
 
     cmp.l #8, d7
@@ -2596,6 +2612,7 @@ _fread_copy_code:
     move.l (a5)+, (a4)+                  ; Copy longword
     dbf d7, .fread_loop_copy_lword       ; Loop until we copy all the bytes
 
+.fread_copy_tail:
     move.l d0, d7                        ; Number of bytes to copy to the buffer
     and.l #%11, d7                       ; Check if we have to copy the last bytes        
     beq.s .fread_copy_rts               ; If not, we are done
@@ -2620,3 +2637,24 @@ _end_fread_copy_code:
     ifgt (_end_sync_write_code_in_stack-_start_sync_write_code_in_stack)-CODE_BUFFER_BUSY
     fail "the sync write wait code reaches CODE_BUFFER_BUSY"
     endif
+
+; TheHulk: d5 = the basepage of the running process (GEMDOS act_pd); a5 changes
+current_basepage:
+    move.l _sysbase, a5
+    move.l 8(a5), a5                     ; os_beg: the header of the TOS that runs
+    cmp.w #$0102, 2(a5)
+    bcs.s .cb_tos100
+    move.l $28(a5), a5                   ; p_run, from TOS 1.02
+    bra.s .cb_read
+.cb_tos100:
+    move.w $1c(a5), d5                   ; os_conf: country in bits 1 and up
+    lsr.w #1, d5
+    cmp.w #4, d5                         ; Spain: another TOS 1.00 layout
+    bne.s .cb_602c
+    lea $873c, a5
+    bra.s .cb_read
+.cb_602c:
+    lea $602c, a5
+.cb_read:
+    move.l (a5), d5
+    rts

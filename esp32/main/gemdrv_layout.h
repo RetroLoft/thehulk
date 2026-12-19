@@ -212,6 +212,7 @@
 #define GEMDRVEMUL_WRITE_BUFF_CHECK         0x0489
 #define GEMDRVEMUL_DTA_EXIST_CALL           0x048a
 #define GEMDRVEMUL_DTA_RELEASE_CALL         0x048b
+#define GEMDRVEMUL_PTERM_CALL               0x044c     // TheHulk: a process ends, d3 = its basepage
 
 // Pico-style accessors (romemul/include/memfunc.h)
 #define SWAP_LONGWORD(data) ((((uint32_t)(data) << 16) & 0xFFFF0000) | (((uint32_t)(data) >> 16) & 0xFFFF))

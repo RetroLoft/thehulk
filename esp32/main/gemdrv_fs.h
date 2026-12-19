@@ -50,6 +50,10 @@ bool fs_dta_release(uint32_t dta);
 
 int32_t fs_fopen(int slot, const char *path, uint16_t mode);
 int32_t fs_fread(uint16_t handle, uint8_t *buf, uint32_t len);
+// The process (its basepage) that opens the next files; fs_pterm closes the files of one
+// that ends, as TOS does with its own. Returns how many.
+void fs_set_owner(uint32_t basepage);
+int fs_pterm(uint32_t basepage);
 int32_t fs_fcreate(int slot, const char *path, uint16_t attr);
 // Writes at the file position; fs_fwrite_commit moves it on, after the checksum is confirmed
 int32_t fs_fwrite(uint16_t handle, const uint8_t *buf, uint32_t len);
