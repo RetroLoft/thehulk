@@ -406,6 +406,20 @@ stack_report        macro
 .\@stack_report_skip:
                     endm
 
+; TheHulk: a read block did not match its sum, tell the ESP32 log. d1.w = the sum in RAM,
+; d2.w = the sum from the ESP32. /1 = 0 Fread, 1 floppy; /2 = offset of the byte with the
+; copies left, from sp after the registers are saved. Changes no registers.
+read_check_report   macro
+                    movem.l d0-d7/a0-a6, -(sp)
+                    move.w d1, d4
+                    swap d4
+                    move.w d2, d4                        ; d4 = sum in RAM, sum from the ESP32
+                    move.l #$52430000 + (\1 << 8), d3   ; 'RC', what, copies left
+                    move.b \2(sp), d3
+                    send_sync CMD_DEBUG, 8
+                    movem.l (sp)+, d0-d7/a0-a6
+                    endm
+
 ; TheHulk: Dgetdrv and Fgetdta need no reentry lock, which costs two commands: the hook
 ; does not handle them, so the nested call just passes through it, on the hook stack.
 ; Check if the current GEMDOS drive is one of the emulated drives. If not,
@@ -1870,8 +1884,27 @@ _notlong:
     beq.s .fread_check_ok
     move.l a4, a5
     sub.l d0, a5                         ; The start of the block in RAM
-    move.l d0, d7                        ; Bytes to add up
     moveq #0, d1                         ; The sum, of words with the high byte first
+    move.l a5, d7
+    btst #0, d7
+    bne.s .fread_sum_bytes               ; An odd start: byte by byte
+    move.l d0, d7
+    lsr.l #1, d7                         ; Whole words (BUFFER_READ_SIZE: fits dbf)
+    beq.s .fread_sum_tail
+    subq.w #1, d7
+.fread_sum_words:
+    add.w (a5)+, d1
+    dbf d7, .fread_sum_words
+.fread_sum_tail:
+    btst #0, d0
+    beq.s .fread_sum_done
+    moveq #0, d2
+    move.b (a5), d2                      ; An odd length: the last byte is a high byte
+    lsl.w #8, d2
+    add.w d2, d1
+    bra.s .fread_sum_done
+.fread_sum_bytes:
+    move.l d0, d7                        ; Bytes to add up
 .fread_sum_loop:
     moveq #0, d2
     move.b (a5)+, d2
@@ -1884,9 +1917,11 @@ _notlong:
     add.w d2, d1
     tst.l d7
     bne.s .fread_sum_loop
+.fread_sum_done:
     move.l (GEMDRVEMUL_SHARED_VARIABLES + (SHARED_VARIABLE_READ_CHK * 4)), d2
     cmp.w d2, d1
     beq.s .fread_check_ok
+    read_check_report 0, 61              ; The copies left are on the stack, under the registers
     sub.l d0, a4                         ; Back to the start of the block
     subq.w #1, (sp)
     bpl .fread_copy_block

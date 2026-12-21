@@ -10,6 +10,7 @@
 #include "board.h"
 #include "cart.h"
 #include "floppy.h"
+#include "gemdrv.h"
 #include "console.h"
 #include "netbridge.h"
 #include "settings.h"
@@ -56,6 +57,9 @@ static void command(char c)
         else
             wifi_setup_start();
         break;
+    case 'k':                           // test of the read check of the Falcon
+        gemdrv_read_check_test();
+        break;
     case 't':                           // diagnostics: the ESP32 plays an Atari on .211
         s_test = !s_test;
         net_bridge_test(s_test ? 0xC0A8B2D3 : 0);
@@ -65,7 +69,7 @@ static void command(char c)
         break;
     default:
         ESP_LOGI(TAG, "keys: d = cartridge off, e = cartridge on, s = status, w = network, "
-                 "a = setup mode on/off. Button 1: short = cartridge on/off, 10 s = setup mode.");
+                 "a = setup mode on/off, k = test of the Falcon read check. Button 1: short = cartridge on/off, 10 s = setup mode.");
         break;
     }
 }

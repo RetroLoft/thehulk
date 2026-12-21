@@ -47,6 +47,58 @@ static void set_shared_var(uint32_t index, uint32_t value)
     *((volatile uint16_t *)(m + GEMDRVEMUL_SHARED_VARIABLES + index * 4)) = value >> 16;
 }
 
+// The read check of TOS 4 (the Falcon): GEMDRIVE adds up each read block and copies it again
+// from the cartridge when the sum is not the one given here. It reports every wrong sum
+// ('RC', see debug_command), so the log shows whether the check still catches anything.
+static bool s_rc_on;                    // SHARED_VARIABLE_READ_CHECK is set
+static uint32_t s_rc_blocks, s_rc_wrong, s_rc_next_mb = 16;
+static uint64_t s_rc_bytes;
+static volatile bool s_rc_fault;        // test: the next sum is wrong, until GEMDRIVE reports it
+static bool s_rc_fix;
+static uint16_t s_rc_good;
+
+void gemdrv_read_check_test(void)
+{
+    s_rc_fault = true;
+    ESP_LOGW(TAG, "read check test: the next block read gets a wrong sum once");
+}
+
+static void read_chk_publish(uint16_t chk, uint32_t bytes)
+{
+    if (s_rc_on) {
+        s_rc_blocks++;
+        s_rc_bytes += bytes;
+        if (s_rc_bytes >= (uint64_t)s_rc_next_mb << 20) {
+            ESP_LOGI(TAG, "read check: %lu blocks, %lu MB, %lu copied again", (unsigned long)s_rc_blocks,
+                     (unsigned long)(s_rc_bytes >> 20), (unsigned long)s_rc_wrong);
+            s_rc_next_mb *= 2;
+        }
+        if (s_rc_fault) {
+            s_rc_fault = false;
+            s_rc_fix = true;
+            s_rc_good = chk;
+            chk ^= 1;
+        }
+    }
+    set_shared_var(SHARED_VARIABLE_READ_CHK, chk);
+}
+
+// 'RC' from GEMDRIVE: a block did not match its sum and is copied again (or an error, when
+// no copies are left)
+static void read_check_report(uint32_t d3, uint32_t d4)
+{
+    s_rc_wrong++;
+    unsigned left = d3 & 0xFF;
+    ESP_LOGW(TAG, "read check: %s block wrong, sum %04lx in RAM, %04lx sent; %s (%lu of %lu blocks)%s",
+             (d3 >> 8 & 0xFF) ? "floppy" : "Fread", (unsigned long)(d4 >> 16), (unsigned long)(d4 & 0xFFFF),
+             left ? "copied again" : "no copies left, error", (unsigned long)s_rc_wrong,
+             (unsigned long)s_rc_blocks, s_rc_fix ? " - test" : "");
+    if (s_rc_fix) {                     // the test: the next copy gets the right sum
+        s_rc_fix = false;
+        set_shared_var(SHARED_VARIABLE_READ_CHK, s_rc_good);
+    }
+}
+
 static void write_random_token(void)
 {
     *((volatile uint32_t *)(shared() + GEMDRVEMUL_RANDOM_TOKEN)) = random_token;
@@ -226,6 +278,10 @@ static void debug_command(const hulk_packet_t *pkt)
     unsigned bytes = pkt->size > 16 ? (pkt->size - 16) & ~1u : 0;
     if ((addr >> 16) == 0x5452) {
         log_trace(pkt, addr & 0xFF);
+        return;
+    }
+    if ((addr >> 16) == 0x5243) {
+        read_check_report(addr, ((uint32_t)pkt->words[5] << 16) | pkt->words[4]);
         return;
     }
     if ((addr >> 16) == 0x5354) {       // the deepest use of the hook stack so far
@@ -505,6 +561,7 @@ void gemdrv_init(void)
     set_shared_var(SHARED_VARIABLE_CODE_BUFFER, 0);
     set_shared_var(SHARED_VARIABLE_HOOK_STACK, 0);
     set_shared_var(SHARED_VARIABLE_READ_CHECK, 0);
+    s_rc_on = false;
     set_shared_var(SHARED_VARIABLE_RAM_SEND, 0);
     set_shared_var(SHARED_VARIABLE_RAM_SEND_WRITE, 0);
     set_shared_var(SHARED_VARIABLE_RAM_FREAD_COPY, 0);
@@ -602,8 +659,10 @@ void gemdrv_command(const hulk_packet_t *pkt)
         if (index == SHARED_VARIABLE_HARDWARE_TYPE)
             s_cpu_cache = (value >> 16) >= 2;
         // TOS 4: the Falcon can read a wrong word from the cartridge now and then
-        if (index == SHARED_VARIABLE_SVERSION && (value >> 24) == 0x04)
+        if (index == SHARED_VARIABLE_SVERSION && (value >> 24) == 0x04) {
             set_shared_var(SHARED_VARIABLE_READ_CHECK, 1);
+            s_rc_on = true;
+        }
         // TOS 3 and 4: a TT or Falcon with a 68030
         if (index == SHARED_VARIABLE_SVERSION && (value >> 16) >= 0x0300)
             set_shared_var(SHARED_VARIABLE_SYNC_TIMEOUT, SYNC_TIMEOUT_68030);
@@ -637,7 +696,7 @@ void gemdrv_command(const hulk_packet_t *pkt)
             uint16_t chk = 0;
             for (int i = 0; i < 512; i += 2)
                 chk += (data[i] << 8) | data[i + 1];
-            set_shared_var(SHARED_VARIABLE_READ_CHK, chk);
+            read_chk_publish(chk, 512);
             write_bytes(GEMDRVEMUL_FLOPPY_SESSION_SECTOR_DATA, data, 512);
             shadow_mark(SHADOW_ROM3 + GEMDRVEMUL_FLOPPY_SESSION_SECTOR_DATA, 512);
             status_led_activity();
@@ -715,7 +774,7 @@ void gemdrv_command(const hulk_packet_t *pkt)
             uint16_t chk = 0;
             for (int32_t i = 0; i < n; i += 2)
                 chk += (buf[i] << 8) | (i + 1 < n ? buf[i + 1] : 0);
-            set_shared_var(SHARED_VARIABLE_READ_CHK, chk);
+            read_chk_publish(chk, n);
             write_bytes(GEMDRVEMUL_READ_BUFF, buf, n);
             shadow_mark(SHADOW_ROM3 + GEMDRVEMUL_READ_BUFF, n);
         }

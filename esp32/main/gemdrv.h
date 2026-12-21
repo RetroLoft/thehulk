@@ -16,3 +16,5 @@ bool gemdrv_poll(void);
 bool gemdrv_floppy_installed(void);
 // The configuration program asked for a restart, to apply the settings
 bool gemdrv_restart_wanted(void);
+// Test of the read check (Falcon): the next block read gets a wrong sum once
+void gemdrv_read_check_test(void);

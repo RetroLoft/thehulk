@@ -170,9 +170,9 @@ floppy_read_sectors:
     send_sync CMD_FLOPPY_READ_SECTOR,4
     movem.l (sp)+,d5-d6/a0
     tst.w   d0
-    bne.s   .read_timeout
+    bne     .read_timeout
     tst.l   GEMDRVEMUL_FLOPPY_SESSION_STATUS
-    bne.s   .read_not_found
+    bne     .read_not_found
     moveq   #FREAD_RETRIES,d3
 .read_copy:
     move.l  a0,a2                        ; the start of this sector in RAM
@@ -197,15 +197,24 @@ floppy_read_sectors:
     move.l  a2,a1
     moveq   #0,d1
     move.w  #(FLOPPY_SECTOR_SIZE/2)-1,d7
+    move.l  a2,d2
+    btst    #0,d2
+    bne.s   .read_sum                    ; an odd buffer: byte by byte
+.read_sum_words:
+    add.w   (a1)+,d1
+    dbf     d7,.read_sum_words
+    bra.s   .read_sum_done
 .read_sum:
     move.b  (a1)+,d2
     lsl.w   #8,d2
     move.b  (a1)+,d2
     add.w   d2,d1
     dbf     d7,.read_sum
+.read_sum_done:
     move.l  (GEMDRVEMUL_SHARED_VARIABLES + (SHARED_VARIABLE_READ_CHK * 4)),d2
     cmp.w   d2,d1
     beq.s   .read_good
+    read_check_report 1, 15              ; the copies left: d3, saved at 12(sp)
     move.l  a2,a0
     dbf     d3,.read_copy
     moveq   #EREADF,d0
