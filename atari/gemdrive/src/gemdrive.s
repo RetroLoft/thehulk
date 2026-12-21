@@ -559,13 +559,14 @@ _ping_ready:
     move.l #SHARED_VARIABLE_HOOK_STACK, d3
     send_sync CMD_SET_SHARED_VAR, 8
     tst.l (GEMDRVEMUL_SHARED_VARIABLES + (SHARED_VARIABLE_NO_INSTALL * 4))
-    beq .code_buffer_done
+    beq.s .hook_stack_filled            ; No diagnostics: the RAM copies below are still needed
     move.l (GEMDRVEMUL_SHARED_VARIABLES + (SHARED_VARIABLE_HOOK_STACK * 4)), a4
     lea -HOOK_STACK_SIZE(a4), a4
     move.w #(HOOK_STACK_SIZE / 4) - 1, d0
 .hook_stack_fill:
     move.l #HOOK_STACK_FILL, (a4)+
     dbf d0, .hook_stack_fill
+.hook_stack_filled:
 ; TheHulk: on the Falcon the routines that read ROM3 in a loop run from RAM, behind the wait code
     tst.l (GEMDRVEMUL_SHARED_VARIABLES + (SHARED_VARIABLE_READ_CHECK * 4))
     beq .code_buffer_done
