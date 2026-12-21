@@ -18,6 +18,32 @@ static double t_ns = 0, next_clk = 0;
 static double CLK_HALF = 1000.0 / 48.0 / 2.0;
 static bool clk = false;
 
+// Background Atari: ROM4 cycles that run on while SPI commands go on (see bg_test)
+static bool bg_on = false;
+static const std::vector<uint8_t> *bg_img;
+static double bg_t0, bg_low = 250;       // cycle start, /ROM4 low time
+static uint16_t bg_expect;
+static int bg_cycles = 0, bg_err = 0;
+static void bg_tick(void)
+{
+    if (!bg_on) return;
+    double t = t_ns - bg_t0;
+    if (t >= 60 + bg_low + 60) {                   // next cycle
+        bg_t0 = t_ns; t = 0;
+        uint32_t a = (uint32_t)(rand() % 32768);   // ROM4 words
+        bg_expect = (*bg_img)[a * 2] << 8 | (*bg_img)[a * 2 + 1];
+        top.p_a.set<uint16_t>(a);
+        bg_cycles++;
+    }
+    bool low = t >= 40 && t < 40 + bg_low;
+    top.p_rom4__n.set<bool>(!low);
+    // the data must be right from 100 ns after /ROM4 low until /ROM4 high
+    if (t >= 140 && t < 40 + bg_low && top.p_d.get<uint16_t>() != bg_expect) {
+        if (bg_err++ < 5) printf("bus %04x during SPI at %.0f ns into the cycle: %04x\n",
+                                 bg_expect, t - 40, top.p_d.get<uint16_t>());
+    }
+}
+
 static void advance(double ns)
 {
     double end = t_ns + ns;
@@ -27,6 +53,7 @@ static void advance(double ns)
         clk = !clk;
         top.p_sim__clk.set<bool>(clk);
         top.step();
+        if (clk) bg_tick();
         next_clk += CLK_HALF;
     }
     t_ns = end;
@@ -378,6 +405,29 @@ int main(int argc, char **argv)
             printf("bus read %05x after commands failed: got %04x\n", addr, got);
     }
     errors += bus_err2;
+
+    // SPI writes and reads while the Atari reads ROM4 all the time: the SPI waits for the gaps
+    // between ROM cycles and both sides must get the right data. Then with cycles longer than
+    // the SPI waits (2 us).
+    for (int lng = 0; lng < 2; lng++) {
+        bg_img = &img; bg_low = lng ? 2000 : 250; bg_t0 = t_ns - 1e6; bg_cycles = 0; bg_err = 0;
+        bg_on = true;
+        int sp_err = 0;
+        for (int k = 0; k < 6; k++) {
+            uint32_t off = 0x10000 + (uint32_t)k * 512;           // ROM3 half: same data again
+            cmd_write(off, &img[off], 512);
+            std::vector<uint8_t> rb = cmd_read(off, 512);
+            for (int i = 0; i < 512; i++)
+                if (rb[i] != img[off + i] && sp_err++ < 5)
+                    printf("SPI readback %05x during ROM cycles: %02x != %02x\n", off + i, rb[i], img[off + i]);
+        }
+        bg_on = false;
+        top.p_rom4__n.set<bool>(true);
+        advance(500);
+        printf("SPI during ROM4 cycles of %.0f ns: %d cycles, bus errors %d, SPI errors %d\n",
+               bg_low, bg_cycles, bg_err, sp_err);
+        errors += bg_err + sp_err;
+    }
 
     printf(errors ? "FAIL (%d errors)\n" : "PASS\n", errors);
     return errors ? 1 : 0;

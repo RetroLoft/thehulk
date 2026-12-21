@@ -106,7 +106,8 @@ module top (
     // ------------------------------------------------------------------
     // SPI slave / register interface
     // ------------------------------------------------------------------
-    wire        wr_req, rd_req;
+    wire        wr_req_s, rd_req_s;   // from the SPI slave
+    reg         wr_go = 1'b0, rd_go = 1'b0;
     wire [15:0] wr_addr, rd_addr, wr_data;
     wire        rd_pkt;
     reg  [15:0] rd_data;
@@ -124,8 +125,8 @@ module top (
     spi_slave spi (
         .clk(clk),
         .cs_n(spi_cs_n), .sck(spi_sck), .mosi(spi_mosi), .miso(spi_miso),
-        .wr_req(wr_req), .wr_addr(wr_addr), .wr_data(wr_data),
-        .rd_req(rd_req), .rd_addr(rd_addr), .rd_pkt(rd_pkt), .rd_data(rd_data),
+        .wr_req(wr_req_s), .wr_addr(wr_addr), .wr_data(wr_data),
+        .rd_req(rd_req_s), .rd_addr(rd_addr), .rd_pkt(rd_pkt), .rd_data(rd_data),
         .rom_enable(rom_enable), .pkt_ack(pkt_ack),
         .rom4_count(rom4_count), .rom3_count(rom3_count), .last_addr(last_addr),
         .addr_changes(addr_changes), .early_count(early_count),
@@ -143,10 +144,46 @@ module top (
     reg         wr_q = 1'b0;
     reg  [15:0] wr_addr_q, wr_data_q;
 
+    // The SPI only gets the SPRAM between ROM cycles: an access steals the SPRAM for a clock,
+    // and the outputs then switch between two words while the Atari may be reading. A request
+    // waits until /ROM3 and /ROM4 are high, at most 32 clocks (667 ns); the SPI needs the data
+    // 8 SCK clocks (1.6 us or more) later. Packet buffer reads do not use the SPRAM.
+    reg         wr_p = 1'b0, rd_p = 1'b0;
+    reg  [4:0]  sp_wait = 5'd0;
+    reg  [15:0] wr_addr_c, wr_data_c;
+    wire        rom_now = ~rom3_s[1] | ~rom4_s[1];
+    wire        sp_free = ~rom_now | (&sp_wait);
+    reg         rd_ram = 1'b0;      // rd_go uses the SPRAM
+
     always @(posedge clk) begin
-        wr_q      <= wr_req;
-        wr_addr_q <= wr_addr;
-        wr_data_q <= wr_data;
+        wr_go <= 1'b0;
+        rd_go <= 1'b0;
+        if (wr_req_s) begin
+            wr_p      <= 1'b1;
+            wr_addr_c <= wr_addr;
+            wr_data_c <= wr_data;
+        end else if (wr_p & sp_free) begin
+            wr_p  <= 1'b0;
+            wr_go <= 1'b1;
+        end
+        if (rd_req_s) begin
+            rd_p <= 1'b1;
+        end else if (rd_p & (sp_free | rd_pkt)) begin
+            rd_p   <= 1'b0;
+            rd_go  <= 1'b1;
+            rd_ram <= ~rd_pkt;
+        end
+        if (!(wr_p | rd_p) || !rom_now)
+            sp_wait <= 5'd0;
+        else if (!(&sp_wait))
+            sp_wait <= sp_wait + 1'b1;
+    end
+    wire rd_req = rd_go & rd_ram;
+
+    always @(posedge clk) begin
+        wr_q      <= wr_go;
+        wr_addr_q <= wr_addr_c;
+        wr_data_q <= wr_data_c;
     end
 
     always @* begin
@@ -189,7 +226,7 @@ module top (
     always @(posedge clk) begin
         bus_blk    <= {~rom3_s[0], a_q[14]};   // /ROM3 low -> upper 64 KB
         bus_valid  <= ~(wr_q | rd_req);
-        rd_pending <= rd_req;
+        rd_pending <= rd_go;
         rd_pending_pkt <= rd_pkt;
         rd_blk     <= rd_addr[15:14];
         if (rd_pending)

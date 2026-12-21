@@ -15,7 +15,7 @@
 #define TICKS       200L
 #define SLICE       (10 * TICKS)    // per way of reading, before a look at the keyboard
 #define WAYS        4
-#define MAX_SHOWN   40
+#define MAX_SHOWN   12              // per way of reading
 #define HZ200       (*(volatile unsigned long *)0x4BAL)
 #define REPORT_FILE "N:\\FALCON\\CARTSOAK.TXT"
 
@@ -24,8 +24,8 @@ static const char *const way_name[WAYS] = { "long reads     ", "word reads     "
 static unsigned long rom[IMAGE_LONGS], buf[IMAGE_LONGS];    // what the cartridge must give
 static unsigned long passes[WAYS], errors[WAYS];
 static unsigned char dst[1040];
-static struct { unsigned long addr, want, got, again; int way; } shown[MAX_SHOWN];
-static int n_shown;
+static struct { unsigned long addr, want, got, again; int way; } shown[WAYS * MAX_SHOWN];
+static int n_shown, way_shown[WAYS];
 static const void *copy_code;       // _fread_copy_code in gemdrive.s, on the cartridge
 static short report = -1;
 
@@ -63,8 +63,9 @@ static void out_hex(unsigned long v)
 static void note(int way, unsigned long addr, unsigned long want, unsigned long got, unsigned long again)
 {
     errors[way]++;
-    if (n_shown == MAX_SHOWN)
+    if (way_shown[way] == MAX_SHOWN)
         return;
+    way_shown[way]++;
     shown[n_shown].way = way;
     shown[n_shown].addr = addr;
     shown[n_shown].want = want;
@@ -168,9 +169,12 @@ static void run_code(long n)
     if (a4_after != dst + n)
         note(3, (unsigned long)copy_code, (unsigned long)(dst + n), (unsigned long)a4_after, 1);
     const unsigned char *ref = (const unsigned char *)buf;
+    long bad = 0, first = 0;            // one line per call: the first wrong byte, and how many
     for (long i = 0; i < n; i++)
-        if (dst[i] != ref[i])
-            note(3, (unsigned long)READ_BUFFER + i, ref[i], dst[i], 2);
+        if (dst[i] != ref[i] && !bad++)
+            first = i;
+    if (bad)
+        note(3, (unsigned long)READ_BUFFER + first, ref[first], dst[first], bad);
 }
 
 static void pass_code(int is030)

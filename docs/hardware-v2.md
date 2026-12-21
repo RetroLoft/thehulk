@@ -74,6 +74,14 @@ zero. GEMDRIVE therefore checks every block:
 
 With these checks, copies on the Falcon come out complete and correct.
 
+The same rare wrong reads (single bits, mostly 0 to 1, about one in 40 million words) were
+also measured on a TT, with both a dev and a prod-v3 board (`atari/carttest/CARTSOAK.PRG`).
+A measuring gateware showed that the SPRAM and the FPGA pins read back right. The cause was
+the ESP32: each SPI access took the SPRAM for one clock, and the data outputs then switched
+between two words while the Atari could be reading. From gateware v24 an SPI access waits for
+the gap between two ROM cycles (at most 32 clocks). On the TT this went from 11 wrong reads
+in 470 million words to none in 984 million (two runs of 15 minutes).
+
 ## Parts
 
 - microSD: push-push socket HRO TF-01A (LCSC C91145), footprint `TF-SMD_TF-01A` (locating
