@@ -1129,7 +1129,10 @@ int32_t fs_frename(int slot, int slot_to, const char *from, const char *to)
     if (!strcmp(a, s_root[slot]) || (!strncasecmp(a, b, len) && b[len] == '/'))
         return GEMDOS_EACCDN;           // the root, or a folder into itself
     sd_close_path(a);
-    return fresult_to_gemdos(f_rename(a, b));
+    FRESULT fr = f_rename(a, b);
+    if (fr == FR_INVALID_NAME)          // a new name FAT cannot hold, such as with *: as TOS
+        return GEMDOS_EACCDN;           // on a hard disk (Jookie's test 0453)
+    return fresult_to_gemdos(fr);
 }
 
 uint32_t fs_free_clusters(int slot)

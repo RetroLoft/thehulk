@@ -99,6 +99,8 @@ static void read_check_report(uint32_t d3, uint32_t d4)
     }
 }
 
+static bool s_wr_unconfirmed;           // a write block came, its WRITE_BUFF_CHECK not yet
+
 static void write_random_token(void)
 {
     *((volatile uint32_t *)(shared() + GEMDRVEMUL_RANDOM_TOKEN)) = random_token;
@@ -910,13 +912,13 @@ void gemdrv_command(const hulk_packet_t *pkt)
             buf[2 * i + 1] = w[i] & 0xFF;
             chk += w[i];
         }
-        {   // Diagnostics: a block sent again (same handle and bytes still to write) is
-            // compared with the try before it, to see what the bus changed
+        {   // Diagnostics: a block sent again (its sum differed: no WRITE_BUFF_CHECK came after
+            // the try before it) is compared with that try, to see what the bus changed
             static uint16_t prev[GEMDRVEMUL_WRITE_BUFF_SIZE / 2];
             static uint16_t prev_handle = 0xFFFF;
             static uint32_t prev_pending, resends, blocks;
             blocks++;
-            if (payloadPtr[0] == prev_handle && pending == prev_pending) {
+            if (s_wr_unconfirmed && payloadPtr[0] == prev_handle && pending == prev_pending) {
                 int diffs = 0;
                 char line[160];
                 size_t o = 0;
@@ -931,6 +933,7 @@ void gemdrv_command(const hulk_packet_t *pkt)
                 ESP_LOGW(TAG, "write block sent again (%lu of %lu blocks), %d words differ:%s",
                          (unsigned long)++resends, (unsigned long)blocks, diffs, line);
             }
+            s_wr_unconfirmed = true;
             memcpy(prev, w, sizeof(prev));
             prev_handle = payloadPtr[0];
             prev_pending = pending;
@@ -941,6 +944,7 @@ void gemdrv_command(const hulk_packet_t *pkt)
         break;
     }
     case GEMDRVEMUL_WRITE_BUFF_CHECK: {
+        s_wr_unconfirmed = false;
         uint32_t len = ((uint32_t)payloadPtr[3] << 16) | payloadPtr[2];
         WRITE_AND_SWAP_LONGWORD(m, GEMDRVEMUL_WRITE_CONFIRM_STATUS,
                                 (uint32_t)(int32_t)fs_fwrite_commit(payloadPtr[0], len));
